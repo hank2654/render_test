@@ -1,39 +1,17 @@
-from fastapi import FastAPI, HTTPException, status
-from pydantic import BaseModel, Field
-from typing import Optional
+from fastapi import FastAPI, HTTPException, status, Depends
+from sqlalchemy.orm import Session
+from database import engine, Base, get_db
+from models import DBBook
+from schemas import Book, BookCreate, BookUpdate
 
-app = FastAPI(title="Books CRUD API")
+# Automatically create the database tables on startup
+Base.metadata.create_all(bind=engine)
 
-# --- Schemas ---
-
-class BookBase(BaseModel):
-    title: str = Field(..., min_length=1, max_length=100, description="The title of the book")
-    author: str = Field(..., min_length=1, max_length=50, description="The author of the book")
-    published_year: Optional[int] = Field(None, ge=0, le=2100, description="The year the book was published")
-    description: Optional[str] = Field(None, description="A brief description of the book")
-
-class BookCreate(BookBase):
-    pass
-
-class BookUpdate(BaseModel):
-    title: Optional[str] = Field(None, min_length=1, max_length=100)
-    author: Optional[str] = Field(None, min_length=1, max_length=50)
-    published_year: Optional[int] = Field(None, ge=0, le=2100)
-    description: Optional[str] = None
-
-class Book(BookBase):
-    id: int
-
-# --- In-Memory Database ---
-
-db_books: dict[int, Book] = {}
-next_id = 1
-
-# --- Endpoints ---
+app = FastAPI(title="Books CRUD API with Database")
 
 @app.get("/")
 def read_root():
-    return {"message": "Hello, welcome to Books CRUD API!"}
+    return {"message": "Hello, welcome to Books CRUD API with DB!"}
 
 @app.get("/health")
 def health_check():
@@ -41,41 +19,47 @@ def health_check():
 
 # Create
 @app.post("/books", response_model=Book, status_code=status.HTTP_201_CREATED)
-def create_book(book_in: BookCreate):
-    global next_id
-    book = Book(id=next_id, **book_in.model_dump())
-    db_books[next_id] = book
-    next_id += 1
-    return book
+def create_book(book_in: BookCreate, db: Session = Depends(get_db)):
+    db_book = DBBook(**book_in.model_dump())
+    db.add(db_book)
+    db.commit()
+    db.refresh(db_book)
+    return db_book
 
 # Read All
 @app.get("/books", response_model=list[Book])
-def read_all_books():
-    return list(db_books.values())
+def read_all_books(db: Session = Depends(get_db)):
+    return db.query(DBBook).all()
 
 # Read One
 @app.get("/books/{book_id}", response_model=Book)
-def read_book(book_id: int):
-    if book_id not in db_books:
+def read_book(book_id: int, db: Session = Depends(get_db)):
+    db_book = db.query(DBBook).filter(DBBook.id == book_id).first()
+    if not db_book:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
-    return db_books[book_id]
+    return db_book
 
 # Update
 @app.put("/books/{book_id}", response_model=Book)
-def update_book(book_id: int, book_in: BookUpdate):
-    if book_id not in db_books:
+def update_book(book_id: int, book_in: BookUpdate, db: Session = Depends(get_db)):
+    db_book = db.query(DBBook).filter(DBBook.id == book_id).first()
+    if not db_book:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
     
-    stored_book = db_books[book_id]
     update_data = book_in.model_dump(exclude_unset=True)
-    updated_book = stored_book.model_copy(update=update_data)
-    db_books[book_id] = updated_book
-    return updated_book
+    for key, value in update_data.items():
+        setattr(db_book, key, value)
+    
+    db.commit()
+    db.refresh(db_book)
+    return db_book
 
 # Delete
 @app.delete("/books/{book_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_book(book_id: int):
-    if book_id not in db_books:
+def delete_book(book_id: int, db: Session = Depends(get_db)):
+    db_book = db.query(DBBook).filter(DBBook.id == book_id).first()
+    if not db_book:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Book not found")
-    del db_books[book_id]
+    db.delete(db_book)
+    db.commit()
     return None
